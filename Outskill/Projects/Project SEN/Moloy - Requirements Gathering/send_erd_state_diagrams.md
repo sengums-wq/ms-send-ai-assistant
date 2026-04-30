@@ -1,5 +1,5 @@
 # SEND Teacher Support MVP — ERD & State Diagrams
-**Version 2.0 · April 2026**
+**Version 3.0 · May 2026**
 
 > All diagrams are Mermaid — render in any Mermaid-compatible viewer (VS Code, GitHub, Obsidian, etc.).
 > ERD shows key fields only; full field list is in the Solution Design §5.2.
@@ -10,7 +10,9 @@
 ## 1. Entity Relationship Diagram
 
 ### Narrative
-Three tiers of isolation: **Schools → Users/Classes** (setup, no student data); **Students + Student_Records** (PII vault separated from operational data — students table holds all 34 Group A content fields, structured diagnoses[], send_categories[], and EHCP fields); **Generated artefacts** (passports, lessons, APDR, support cards — all scoped to school and student via RLS). The `audit_log` receives events from every entity but is written exclusively by the `audit_writer` DB role. Reference/RAG tables (`doc_chunks`, `reference_*`) are lookup-only and are not connected via FK to operational tables. `lesson_resources` and `differentiated_lesson_resources` replace the former `resources` table.
+Three tiers of isolation: **Schools → Users/Classes** (setup, no student data); **Students + Student_Records** (PII vault separated from operational data — students table holds all 34 Group A content fields, structured diagnoses[], send_categories[], and EHCP fields); **Generated artefacts** (passports, lessons, APDR, support cards — all scoped to school and student via RLS). The `audit_log` receives events from every entity but is written exclusively by the `audit_writer` DB role. `lesson_resources` and `differentiated_lesson_resources` replace the former `resources` table.
+
+**SEND reference tables** (`send_categories`, `send_conditions`) hold the 5 DfE broad areas of need and all 13 statutory N00166 condition codes — seeded at deployment, never edited by users. `student_send_conditions` is the normalised join table linking a student to their specific condition codes; it complements `students.send_categories[]` JSONB (denormalised snapshot kept for LLM prompt performance). `reference_send_prompt_context` holds one row per `(condition_code, severity)` combination (29 rows total) and is queried by the Thin API Layer at lesson generation time to inject condition-specific barriers, sensory requirements, and scaffolding strategies into the LLM prompt. `doc_chunks` is the pgvector store for the SEND guidance corpus and pinned 5-part lesson skeleton. All reference/RAG tables are lookup-only from the application perspective.
 
 ```mermaid
 erDiagram
@@ -277,6 +279,44 @@ erDiagram
         uuid imported_by FK
         timestamp imported_at
     }
+    SEND_CATEGORIES {
+        serial id PK
+        string name
+        timestamp created_at
+    }
+    SEND_CONDITIONS {
+        serial id PK
+        string code
+        string description
+        int category_id FK
+        string notes
+        timestamp created_at
+    }
+    STUDENT_SEND_CONDITIONS {
+        serial id PK
+        uuid student_id FK
+        int condition_id FK
+        date identified_date
+        text notes
+        timestamp created_at
+    }
+    REFERENCE_SEND_PROMPT_CONTEXT {
+        serial id PK
+        string condition_code FK
+        enum severity
+        array barriers
+        array sensory_requirements
+        jsonb scaffolding_strategies
+        timestamp created_at
+    }
+    DOC_CHUNKS {
+        uuid id PK
+        string source_name
+        string section
+        text content
+        vector embedding
+        timestamp created_at
+    }
 
     SCHOOLS ||--o{ CLASSES : "contains"
     SCHOOLS ||--o{ USERS : "has staff"
@@ -313,9 +353,14 @@ erDiagram
     LESSONS ||--o{ REVIEWS : "reviewed via"
     DIFFERENTIATED_LESSONS ||--o{ DIFFERENTIATED_LESSON_RESOURCES : "has AI resources"
     APDR_PLANS ||--o{ REVIEWS : "scopes"
+
+    SEND_CATEGORIES ||--o{ SEND_CONDITIONS : "groups"
+    STUDENTS ||--o{ STUDENT_SEND_CONDITIONS : "has conditions"
+    SEND_CONDITIONS ||--o{ STUDENT_SEND_CONDITIONS : "identified in"
+    SEND_CONDITIONS ||--o{ REFERENCE_SEND_PROMPT_CONTEXT : "has prompt context"
 ```
 
-> **RAG / Reference tables** (`doc_chunks`, `reference_send_barriers`, `reference_send_sensory_requirements`, `reference_send_scaffolding_strategies`) are static lookup / vector stores. They are not connected to operational tables via FK. `differentiated_lessons.rag_chunk_ids[]` stores the chunk UUIDs used at generation time as a denormalised audit array.
+> **SEND reference tables** (`send_categories`, `send_conditions`) are seeded at deployment and never edited by users. `student_send_conditions` is the normalised operational join table (FK-connected). `reference_send_prompt_context` is a lookup store keyed by `(condition_code, severity)` — 29 rows; FK on `condition_code → send_conditions.code`. `doc_chunks` is the pgvector store; `differentiated_lessons.rag_chunk_ids[]` stores the chunk UUIDs used at generation time as a denormalised audit array.
 
 > **passport_generation_log** is out of scope for MVP. At scale, generation history across schools × classes × students × versions creates significant storage requirements. See Reminder R18 in the Solution Design.
 
@@ -771,7 +816,7 @@ stateDiagram-v2
 
 | # | Diagram | Type | Entity / Screen |
 |---|---------|------|-----------------|
-| 1 | Entity Relationship Diagram | ERD | All 18 core tables (v2: resources split; passport_generation_log removed) |
+| 1 | Entity Relationship Diagram | ERD | 18 core tables + 5 SEND reference/RAG tables (v3: send_categories, send_conditions, student_send_conditions, reference_send_prompt_context, doc_chunks added; three separate reference tables consolidated) |
 | 2.1 | Student Profile | Entity state | `students.plan_status` |
 | 2.2 | Passport Lifecycle | Entity state | `passports.status` |
 | 2.3 | APDR Plan | Entity state | `apdr_plans.status` (v2: unlimited cycles, pending_review, early EHCP referral) |
