@@ -19,10 +19,11 @@ CREATE TYPE plan_status AS ENUM (
   'ehcp_referral'
 );
 
--- SEN support tier
-CREATE TYPE send_plan_level AS ENUM (
-  'sen_support',
-  'ehcp'
+-- SEN status: E = EHCP Plan, K = SEN Support, N = No SEND
+CREATE TYPE sen_status AS ENUM (
+  'E',
+  'K',
+  'N'
 );
 
 -- EHCP process tracking

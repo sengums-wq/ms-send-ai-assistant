@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS students (
   -- plan / APDR tracking
   plan_cycle_number            INTEGER       NOT NULL DEFAULT 0,
   plan_status                  plan_status   NOT NULL DEFAULT 'draft',
-  send_plan_level              send_plan_level NOT NULL DEFAULT 'sen_support',
+  sen_status                   sen_status      NOT NULL DEFAULT 'N',
 
   -- EHCP
   ehcp_referral_triggered_at   TIMESTAMPTZ,
@@ -38,54 +38,9 @@ CREATE TABLE IF NOT EXISTS students (
   ehcp_review_status           ehcp_review_status NOT NULL DEFAULT 'not_triggered',
   ehcp_review_date             DATE,
 
-  -- ── Group A content fields (34 fields, snapshotted to passport at generation) ──
-
-  -- Communication
-  communication_critical_note  TEXT,
-  medication                   TEXT,
-  wristband_system             JSONB,                     -- {colour, meaning}
-  accepted_response_methods    TEXT[]        NOT NULL DEFAULT '{}',
-  communication_tools_on_desk  TEXT[]        NOT NULL DEFAULT '{}',
-  aac_tools                    TEXT[]        NOT NULL DEFAULT '{}',
-  processing_time_seconds      INTEGER,
-
-  -- Behaviour / SEMH
-  de_escalation_steps          TEXT[]        NOT NULL DEFAULT '{}',
-  physical_intervention_permitted BOOLEAN    NOT NULL DEFAULT FALSE,
-  safe_adult_contact_order     TEXT[]        NOT NULL DEFAULT '{}',
-  restorative_method           TEXT,
-  restorative_wait_time_minutes INTEGER,
-  early_warning_signs          TEXT[]        NOT NULL DEFAULT '{}',
-
-  -- Strengths / identity
-  interests                    TEXT[]        NOT NULL DEFAULT '{}',
-  motivators                   TEXT[]        NOT NULL DEFAULT '{}',
-  strengths                    TEXT[]        NOT NULL DEFAULT '{}',
-  aspirations                  TEXT[]        NOT NULL DEFAULT '{}',
-  safe_adults                  TEXT[]        NOT NULL DEFAULT '{}',
-  adults_to_avoid              TEXT[]        NOT NULL DEFAULT '{}',
-
-  -- Sensory
-  sensory_tools_on_desk        TEXT[]        NOT NULL DEFAULT '{}',
-  self_selection_rule          TEXT,
-
-  -- Learning / lesson delivery
-  lesson_non_negotiables       TEXT[]        NOT NULL DEFAULT '{}',
-  heavy_work_activities        TEXT[]        NOT NULL DEFAULT '{}',
-  heavy_work_frequency         TEXT,
-
-  -- Transitions / routines
-  arrival_protocol             TEXT,
-  carpet_transition_steps      TEXT,
-  pre_break_routine            TEXT,
-  reentry_process              TEXT,
-  end_of_day_checkin           TEXT,
-
-  -- Output / scaffolding
-  accepted_output_formats      TEXT[]        NOT NULL DEFAULT '{}',
-  scaffold_types               TEXT[]        NOT NULL DEFAULT '{}',
-  task_max_steps               INTEGER,
-  timer_type                   TEXT,
+  -- ── Group A content fields (snapshotted to passport at generation) ──
+  -- Communication, Medication, Behaviour/Safety, Routines → students_send_baseline (migration 015)
+  -- Personal, Sensory, Learning                          → students_send_lesson    (migration 015)
 
   -- Home / emergency
   emergency_contact_roles      TEXT[]        NOT NULL DEFAULT '{}',
@@ -108,6 +63,7 @@ CREATE TABLE IF NOT EXISTS student_records (
   id                           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
   school_id                    UUID        NOT NULL REFERENCES schools(id)   ON DELETE CASCADE,
   student_id                   UUID        NOT NULL REFERENCES students(id)  ON DELETE CASCADE UNIQUE,
+  source_student_id            VARCHAR(20),
   full_name                    VARCHAR(200) NOT NULL,
   date_of_birth                DATE        NOT NULL,
   parent_1_name                VARCHAR(200),

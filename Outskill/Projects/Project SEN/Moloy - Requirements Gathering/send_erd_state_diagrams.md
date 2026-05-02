@@ -1,5 +1,5 @@
 # SEND Teacher Support MVP — ERD & State Diagrams
-**Version 3.0 · May 2026**
+**Version 4.0 · May 2026**
 
 > All diagrams are Mermaid — render in any Mermaid-compatible viewer (VS Code, GitHub, Obsidian, etc.).
 > ERD shows key fields only; full field list is in the Solution Design §5.2.
@@ -10,7 +10,7 @@
 ## 1. Entity Relationship Diagram
 
 ### Narrative
-Three tiers of isolation: **Schools → Users/Classes** (setup, no student data); **Students + Student_Records** (PII vault separated from operational data — students table holds all 34 Group A content fields, structured diagnoses[], send_categories[], and EHCP fields); **Generated artefacts** (passports, lessons, APDR, support cards — all scoped to school and student via RLS). The `audit_log` receives events from every entity but is written exclusively by the `audit_writer` DB role. `lesson_resources` and `differentiated_lesson_resources` replace the former `resources` table.
+Three tiers of isolation: **Schools → Users/Classes** (setup, no student data); **Students + Student_Records** (PII vault separated from operational data — students table holds clinical profile, EHCP fields, and home/emergency fields; Group A content fields split across two 1-to-1 satellite tables: students_send_baseline and students_send_lesson); **Generated artefacts** (passports, lessons, APDR, support cards — all scoped to school and student via RLS). The `audit_log` receives events from every entity but is written exclusively by the `audit_writer` DB role. `lesson_resources` and `differentiated_lesson_resources` replace the former `resources` table.
 
 **SEND reference tables** (`send_categories`, `send_conditions`) hold the 5 DfE broad areas of need and all 13 statutory N00166 condition codes — seeded at deployment, never edited by users. `student_send_conditions` is the normalised join table linking a student to their specific condition codes; it complements `students.send_categories[]` JSONB (denormalised snapshot kept for LLM prompt performance). `reference_send_prompt_context` holds one row per `(condition_code, severity)` combination (29 rows total) and is queried by the Thin API Layer at lesson generation time to inject condition-specific barriers, sensory requirements, and scaffolding strategies into the LLM prompt. `doc_chunks` is the pgvector store for the SEND guidance corpus and pinned 5-part lesson skeleton. All reference/RAG tables are lookup-only from the application perspective.
 
@@ -49,6 +49,7 @@ erDiagram
         uuid id PK
         uuid school_id FK
         uuid student_id FK
+        string source_student_id
         string full_name
         date date_of_birth
         string parent_1_name
@@ -66,50 +67,62 @@ erDiagram
         jsonb send_categories
         int plan_cycle_number
         enum plan_status
-        enum send_plan_level
+        enum sen_status
         jsonb diagnoses
         jsonb pending_assessments
         timestamp ehcp_referral_triggered_at
         uuid ehcp_referral_triggered_by FK
         enum ehcp_review_status
         date ehcp_review_date
+        array emergency_contact_roles
+        text home_school_communication_channel
+        int version
+        timestamp version_at
+    }
+    STUDENTS_SEND_BASELINE {
+        uuid id PK
+        uuid student_id FK
+        uuid school_id FK
         text communication_critical_note
-        text medication
-        jsonb wristband_system
         array accepted_response_methods
         array communication_tools_on_desk
+        jsonb wristband_system
         array aac_tools
         int processing_time_seconds
+        text medication
         array de_escalation_steps
         boolean physical_intervention_permitted
         array safe_adult_contact_order
         text restorative_method
         int restorative_wait_time_minutes
         array early_warning_signs
-        array interests
-        array motivators
-        array strengths
-        array aspirations
         array safe_adults
         array adults_to_avoid
-        array sensory_tools_on_desk
-        text self_selection_rule
-        array lesson_non_negotiables
-        array heavy_work_activities
-        text heavy_work_frequency
         text arrival_protocol
         text carpet_transition_steps
         text pre_break_routine
         text reentry_process
         text end_of_day_checkin
+        timestamp updated_at
+    }
+    STUDENTS_SEND_LESSON {
+        uuid id PK
+        uuid student_id FK
+        uuid school_id FK
+        array interests
+        array motivators
+        array strengths
+        array aspirations
+        array sensory_tools_on_desk
+        text self_selection_rule
+        array lesson_non_negotiables
+        array heavy_work_activities
+        text heavy_work_frequency
         array accepted_output_formats
         array scaffold_types
         int task_max_steps
         text timer_type
-        array emergency_contact_roles
-        text home_school_communication_channel
-        int version
-        timestamp version_at
+        timestamp updated_at
     }
     PASSPORTS {
         uuid id PK
@@ -279,6 +292,28 @@ erDiagram
         uuid imported_by FK
         timestamp imported_at
     }
+    STUDENT_IMPORT_STAGING {
+        uuid id PK
+        uuid import_batch_id FK
+        uuid school_id FK
+        jsonb raw_row
+        jsonb parsed
+        string upn
+        string surname
+        string forename
+        date dob
+        string year_group
+        enum sen_provision
+        string sen_type_primary
+        enum match_type
+        uuid matched_student_id
+        jsonb diff
+        enum status
+        jsonb validation_errors
+        timestamp created_at
+        uuid reviewed_by FK
+        timestamp reviewed_at
+    }
     SEND_CATEGORIES {
         serial id PK
         string name
@@ -324,6 +359,9 @@ erDiagram
     SCHOOLS ||--o{ STUDENTS : "has"
     SCHOOLS ||--o{ STUDENT_RECORDS : "holds PII for"
     SCHOOLS ||--o{ PUPIL_IMPORTS : "logs"
+    SCHOOLS ||--o{ STUDENT_IMPORT_STAGING : "stages imports for"
+
+    PUPIL_IMPORTS ||--o{ STUDENT_IMPORT_STAGING : "batches"
 
     CLASSES ||--o{ STUDENTS : "groups"
     CLASSES ||--o{ USER_ROLES : "scoped to"
@@ -340,6 +378,8 @@ erDiagram
     USERS ||--o{ PUPIL_IMPORTS : "imports"
 
     STUDENTS ||--|| STUDENT_RECORDS : "has PII vault"
+    STUDENTS ||--|| STUDENTS_SEND_BASELINE : "has baseline profile"
+    STUDENTS ||--|| STUDENTS_SEND_LESSON : "has lesson profile"
     STUDENTS ||--o{ PASSPORTS : "has"
     STUDENTS ||--o{ LESSONS : "has"
     STUDENTS ||--o{ DIFFERENTIATED_LESSONS : "has"
@@ -392,7 +432,7 @@ stateDiagram-v2
 
     accepted --> ehcp_referral : SENCO triggers early\nEHCP referral\n[any cycle — needs exceed\nSEN Support threshold]
 
-    ehcp_referral --> [*] : EHCP referral bundle\ntriggered (n8n Workflow 2)\nAPDR continues (send_plan_level = ehcp)
+    ehcp_referral --> [*] : EHCP referral bundle\ntriggered (n8n Workflow 2)\nAPDR continues (sen_status = 'E')
 
     note right of draft
         Skeleton record only.
@@ -404,8 +444,10 @@ stateDiagram-v2
 
     note right of accepted
         "Generate Passport" button unlocked.
-        All 34 Group A content fields
-        snapshotted to passport at generation.
+        All Group A content fields
+        (students_send_baseline +
+        students_send_lesson) snapshotted
+        to passport at generation.
         Profile edit after acceptance
         auto-reverts to pending_review.
     end note
@@ -413,7 +455,7 @@ stateDiagram-v2
     note right of ehcp_referral
         Triggered at any cycle — no cap.
         APDR continues post-referral
-        (send_plan_level = ehcp).
+        (sen_status = E).
         EHCP review tracked via
         ehcp_review_status + ehcp_review_date.
     end note
@@ -423,7 +465,7 @@ stateDiagram-v2
 
 ### 2.2 Passport — `passports.status`
 
-**Narrative:** Generation and profile acceptance are decoupled — a generation failure never locks the process. At generation, all 34 Group A content fields, send_categories[], diagnoses[], pending_assessments[], and medication are snapshotted. After generation, the passport is not yet live: it requires Class Teacher review (a gate) and SENCO final acceptance. Parent/carer sign-off can be recorded by CT, TA, or SENCO at any point from `generated` onwards — it is evidence only, not a gate.
+**Narrative:** Generation and profile acceptance are decoupled — a generation failure never locks the process. At generation, all Group A content fields (from students_send_baseline and students_send_lesson), send_categories[], diagnoses[], pending_assessments[], and medication are snapshotted. After generation, the passport is not yet live: it requires Class Teacher review (a gate) and SENCO final acceptance. Parent/carer sign-off can be recorded by CT, TA, or SENCO at any point from `generated` onwards — it is evidence only, not a gate.
 
 ```mermaid
 stateDiagram-v2
@@ -454,7 +496,9 @@ stateDiagram-v2
         (by CT, TA, or SENCO — not a gate).
         Snapshot: send_categories[], diagnoses[],
         pending_assessments[], medication,
-        all 34 Group A content fields.
+        all Group A fields from
+        students_send_baseline +
+        students_send_lesson.
     end note
 
     note right of class_teacher_reviewed
@@ -476,7 +520,7 @@ stateDiagram-v2
 
 ### 2.3 APDR Plan — `apdr_plans.status`
 
-**Narrative:** Each APDR cycle is a separate versioned record. Cycles are unlimited — there is no maximum. The cycle progresses Assess → Plan → Do → Review. At 14 days before review_due_date, Supabase pg_cron automatically transitions status to `pending_review` — enabling the "Generate Draft" button (n8n Workflow 6). The SENCO can trigger an early EHCP referral at any cycle. After referral, APDR continues with send_plan_level = ehcp.
+**Narrative:** Each APDR cycle is a separate versioned record. Cycles are unlimited — there is no maximum. The cycle progresses Assess → Plan → Do → Review. At 14 days before review_due_date, Supabase pg_cron automatically transitions status to `pending_review` — enabling the "Generate Draft" button (n8n Workflow 6). The SENCO can trigger an early EHCP referral at any cycle. After referral, APDR continues with sen_status = 'E'.
 
 ```mermaid
 stateDiagram-v2
@@ -500,7 +544,7 @@ stateDiagram-v2
 
     closed --> ehcp_terminal : SENCO triggers\nEHCP referral\n[plan_status = ehcp_referral\non student record]
 
-    ehcp_terminal --> [*] : EHCP Referral Bundle (Workflow 2)\ntriggered · SENCO submits to LA\nAPDR continues (send_plan_level = ehcp)
+    ehcp_terminal --> [*] : EHCP Referral Bundle (Workflow 2)\ntriggered · SENCO submits to LA\nAPDR continues (sen_status = 'E')
 
     note right of active
         CT / TA / SENCO can update do_notes.
@@ -518,7 +562,7 @@ stateDiagram-v2
         GPT-5 mini → do_notes_draft.
         CT / TA / SENCO edit draft → save
         as final do_notes.
-        Scoped to send_plan_level = sen_support.
+        Scoped to sen_status = 'K'.
     end note
 
     note right of under_review
@@ -648,7 +692,8 @@ stateDiagram-v2
         Every save → audit_log.
         CT sees student on
         "My students" dashboard list.
-        34 Group A fields editable by
+        Group A fields (students_send_baseline
+        + students_send_lesson) editable by
         SENCO, CT, and TA.
     end note
 
@@ -659,7 +704,9 @@ stateDiagram-v2
     end note
 
     note right of ACCEPTED
-        At generation: all Group A fields,
+        At generation: all Group A fields
+        (students_send_baseline +
+        students_send_lesson),
         send_categories[], diagnoses[],
         pending_assessments[], medication
         snapshotted to passport.
@@ -719,7 +766,9 @@ stateDiagram-v2
 
     note right of GEN
         Visible: SENCO + Class Teacher only.
-        Snapshot at generation: all Group A fields,
+        Snapshot at generation: all Group A fields
+        (students_send_baseline +
+        students_send_lesson),
         send_categories[], diagnoses[],
         pending_assessments[], medication.
         Sign-off can be recorded from
@@ -781,7 +830,7 @@ stateDiagram-v2
 
     CLOSED --> EHCP_REF : SENCO triggers\nEHCP referral\n[any cycle — needs\nexceed threshold]
 
-    EHCP_REF --> [*] : n8n EHCP Referral Bundle (Wf 2)\ntriggered · SENCO submits to LA\nAPDR continues (send_plan_level = ehcp)
+    EHCP_REF --> [*] : n8n EHCP Referral Bundle (Wf 2)\ntriggered · SENCO submits to LA\nAPDR continues (sen_status = 'E')
 
     note right of DO_PHASE
         CT dashboard: "APDR evidence to log"
@@ -797,7 +846,7 @@ stateDiagram-v2
         (linked via apdr_plan_id)
         vs apdr_plans.plan_notes.
         Output: do_notes_draft (editable).
-        Scoped to send_plan_level = sen_support.
+        Scoped to sen_status = 'K'.
     end note
 
     note right of EHCP_REF
@@ -816,7 +865,7 @@ stateDiagram-v2
 
 | # | Diagram | Type | Entity / Screen |
 |---|---------|------|-----------------|
-| 1 | Entity Relationship Diagram | ERD | 18 core tables + 5 SEND reference/RAG tables (v3: send_categories, send_conditions, student_send_conditions, reference_send_prompt_context, doc_chunks added; three separate reference tables consolidated) |
+| 1 | Entity Relationship Diagram | ERD | 21 core tables + 5 SEND reference/RAG tables (v5: student_import_staging added as staging layer for Path C MIS CSV import; relationships to pupil_imports and schools added) |
 | 2.1 | Student Profile | Entity state | `students.plan_status` |
 | 2.2 | Passport Lifecycle | Entity state | `passports.status` |
 | 2.3 | APDR Plan | Entity state | `apdr_plans.status` (v2: unlimited cycles, pending_review, early EHCP referral) |

@@ -1,6 +1,6 @@
 # Solution Design Document: SEND Teacher Support MVP
 
-*Version 7.0  ·  May 2026  ·  DRAFT*
+*Version 9.0  ·  May 2026  ·  DRAFT*
 
 # 1. Solution Overview
 
@@ -141,7 +141,7 @@ Student PII is held in a dedicated vault entity, completely separate from all op
 
 | Entity | student_records (PII vault) | students (operational) |
 | --- | --- | --- |
-| Purpose | Real name, DOB, parent/carer details | All non-PII student data including clinical profile and 34 Group A content fields |
+| Purpose | Real name, DOB, parent/carer details | All non-PII student data: clinical profile, EHCP fields, home/emergency fields. Group A content split across students_send_baseline (Communication, Medication, Behaviour/Safety, Routines) and students_send_lesson (Personal, Sensory, Learning) |
 | Who can read | SENCO, Class Teacher (own), TA (own), Trusted Adult (own), Cover Teacher (own class) | All staff (scoped by assignment) |
 | Who can write | SENCO | SENCO, Class Teacher, TA (by field) |
 | Appears in LLM prompts | Never | student_reference + year_group + key_stage + clinical data only |
@@ -157,15 +157,17 @@ Student PII is held in a dedicated vault entity, completely separate from all op
 | classes | id, school_id, name, year_group, academic_year, lead_teacher_id. Created by Admin during school onboarding. |
 | users | id (matches Supabase Auth uid), school_id, full_name, email, created_at. |
 | user_roles | id, user_id, school_id, role (enum: super_admin │ admin │ sen_co │ teacher │ teaching_assistant │ trusted_adult │ cover_teacher), class_id (nullable). |
-| student_records | id, school_id, student_id (FK), full_name, date_of_birth, parent_1_name, parent_1_contact, parent_1_preferred_channel, parent_2_name (null), parent_2_contact (null), carer_name (null), carer_contact (null), carer_preferred_channel (null), created_at, updated_at. RLS: school staff only (no Admin, no Super Admin). |
-| students | id (UUID), school_id, class_id, student_reference (auto-generated: "Student 001" sequential per school), year_group, key_stage, plan_cycle_number (integer, unlimited), plan_status (draft │ in_progress │ pending_review │ accepted │ ehcp_referral), send_plan_level (sen_support │ ehcp), version, version_at, created_at, updated_at. send_categories[] — JSONB array of SEND CoP category enum values (multiple categories per student). diagnoses[] — JSONB array. Each entry: { condition, diagnosing_professional, diagnosis_date, is_primary (boolean), severity (mild │ moderate │ severe │ profound), status (Identified │ Supported │ Pending Assessment │ Diagnosed │ Could not Confirm │ Not Applicable), status_date }. pending_assessments[] — JSONB array. Each entry: { assessment_type, referring_professional, referral_date, expected_timeline, referral_number }. EHCP fields: ehcp_referral_triggered_at (timestamp, nullable), ehcp_referral_triggered_by (FK users, nullable), ehcp_review_status (enum: not_applicable │ pending │ in_progress │ completed │ overdue), ehcp_review_date (date, nullable). Group A content fields (34 fields — live editable on profile screen; snapshotted to passports at generation time):   Communication: communication_critical_note, accepted_response_methods[], communication_tools_on_desk[], wristband_system (JSONB), aac_tools[], processing_time_seconds.   Medication: medication (TEXT, critical field — flagged if blank).   Behaviour / Safety: de_escalation_steps[], physical_intervention_permitted (boolean, always false), safe_adult_contact_order[], restorative_method, restorative_wait_time_minutes, early_warning_signs[], safe_adults[] (role labels only — no PII), adults_to_avoid[] (role labels only — no PII).   Personal: interests[], motivators[], strengths[], aspirations[].   Sensory: sensory_tools_on_desk[], self_selection_rule.   Learning: lesson_non_negotiables[], heavy_work_activities[], heavy_work_frequency, accepted_output_formats[], scaffold_types[], task_max_steps, timer_type.   Routine: arrival_protocol, carpet_transition_steps, pre_break_routine, reentry_process, end_of_day_checkin.   Contacts: emergency_contact_roles[] (role labels only — no PII), home_school_communication_channel. |
+| student_records | id, school_id, student_id (FK), source_student_id (VARCHAR(20), nullable — external MIS identifier for import matching), full_name, date_of_birth, parent_1_name, parent_1_contact, parent_1_preferred_channel, parent_2_name (null), parent_2_contact (null), carer_name (null), carer_contact (null), carer_preferred_channel (null), created_at, updated_at. RLS: school staff only (no Admin, no Super Admin). |
+| students | id (UUID), school_id, class_id, student_reference (auto-generated: "Student 001" sequential per school), year_group, key_stage, plan_cycle_number (integer, unlimited), plan_status (draft │ in_progress │ pending_review │ accepted │ ehcp_referral), sen_status (enum: E = EHCP Plan │ K = SEN Support │ N = No SEND; default N), version, version_at, created_at. send_categories[] — JSONB array of SEND CoP category enum values (multiple categories per student). diagnoses[] — JSONB array. Each entry: { condition, diagnosing_professional, diagnosis_date, is_primary (boolean), severity (mild │ moderate │ severe │ profound), status (Identified │ Supported │ Pending Assessment │ Diagnosed │ Could not Confirm │ Not Applicable), status_date }. pending_assessments[] — JSONB array. Each entry: { assessment_type, referring_professional, referral_date, expected_timeline, referral_number }. EHCP fields: ehcp_referral_triggered_at (timestamp, nullable), ehcp_referral_triggered_by (FK users, nullable), ehcp_review_status (enum: not_applicable │ pending │ in_progress │ completed │ overdue), ehcp_review_date (date, nullable). Home / emergency: emergency_contact_roles[] (role labels only — no PII), home_school_communication_channel. Group A content fields are held in students_send_baseline and students_send_lesson (see below). |
+| students_send_baseline | id, student_id (FK, UNIQUE — one row per student), school_id. Live-editable on profile screen; snapshotted to passports at generation time. Communication: communication_critical_note, accepted_response_methods[], communication_tools_on_desk[], wristband_system (JSONB — {colour, meaning}), aac_tools[], processing_time_seconds. Medication: medication (TEXT, critical field — flagged on profile screen if blank). Behaviour / Safety: de_escalation_steps[], physical_intervention_permitted (boolean, default false), safe_adult_contact_order[], restorative_method, restorative_wait_time_minutes, early_warning_signs[], safe_adults[] (role labels only — no PII), adults_to_avoid[] (role labels only — no PII). Routines / transitions: arrival_protocol, carpet_transition_steps, pre_break_routine, reentry_process, end_of_day_checkin. updated_at. |
+| students_send_lesson | id, student_id (FK, UNIQUE — one row per student), school_id. Live-editable on profile screen; snapshotted to passports at generation time. Personal / identity: interests[], motivators[], strengths[], aspirations[]. Sensory: sensory_tools_on_desk[], self_selection_rule. Learning / lesson delivery: lesson_non_negotiables[], heavy_work_activities[], heavy_work_frequency. Output / scaffolding: accepted_output_formats[], scaffold_types[], task_max_steps, timer_type. updated_at. |
 | passports | id, student_id, school_id, version, version_at, status (generated │ class_teacher_reviewed │ active │ archived), student_reference, year_group, key_stage, plan_cycle_number, plan_cycle_start_date, plan_cycle_end_date, review_date, gdpr_notice, created_by, distribution_log[]. Passport review / sign-off fields: class_teacher_reviewed_at, class_teacher_reviewed_by (FK users), class_teacher_review_notes (nullable free text), parent_carer_signoff_recorded_by (FK users), parent_carer_signoff_recorded_at, parent_carer_name, parent_carer_contact_notes (free text), parent_carer_confirmation_date. Clinical snapshot (copied from students at generation time): send_categories[] (snapshot), diagnoses[] (snapshot), pending_assessments[] (snapshot). Group A content field snapshots (all 34 fields + medication copied from students at generation time — same field names as students table Group A fields). Passport holds the as-generated snapshot; the live editable version lives on the students table. |
 | lessons | id, school_id, student_id, class_id, subject, key_stage, curriculum_objective (text), context_notes (text, nullable), lesson_content (TEXT, nullable — teacher's undifferentiated lesson text; provides the AI with lesson context and structure; can hold large plain-text content), created_by, created_at. |
 | differentiated_lessons | id, lesson_id (FK), school_id, student_id, version, version_at, modality (enum: text │ text_image), generated_by_model, rag_chunk_ids[] (chunk UUIDs used at generation — denormalised audit array), status (enum: draft │ approved), reviewed_by (FK users), reviewed_at. |
 | lesson_resources | id, lesson_id (FK lessons), school_id, resource_type (enum: text │ uploaded_document │ uploaded_image │ uploaded_figure), content_text (TEXT, nullable — for text resources), storage_url (nullable — Supabase Storage URL for file-based resources), created_at. Stores teacher-uploaded and text resources associated with the undifferentiated lesson. |
 | differentiated_lesson_resources | id, differentiated_lesson_id (FK differentiated_lessons), school_id, resource_type (enum: text │ image_prompt │ audio_script), content_text (TEXT — AI-generated content), storage_url (nullable — Supabase Storage URL for generated assets), created_at. Stores AI-generated resources associated with a differentiated lesson. |
 | support_cards | id, student_id, school_id, version, version_at, content_text (TEXT — AI-generated support card content), status (draft │ approved), reviewed_by, reviewed_at, created_at. |
-| apdr_plans | id, student_id, school_id, cycle_number (integer, unlimited), cycle_date, assess_notes, plan_notes, do_notes, do_notes_draft (TEXT, nullable — AI-drafted by APDR Cycle Review Summary workflow; editable suggestion for CT/TA/SENCO before saving as final do_notes), review_notes, outcomes, review_due_date (date — pg_cron transitions status to pending_review 14 days before this date), status (enum: draft │ active │ pending_review │ under_review │ closed), created_by, version, version_at. EHCP referral is triggered by SENCO at any cycle when the student's needs exceed what SEN Support can provide. This sets plan_status = ehcp_referral on the student record and triggers n8n Workflow 2. APDR continues after EHCP referral (send_plan_level = ehcp on students). There is no maximum cycle count. |
+| apdr_plans | id, student_id, school_id, cycle_number (integer, unlimited), cycle_date, assess_notes, plan_notes, do_notes, do_notes_draft (TEXT, nullable — AI-drafted by APDR Cycle Review Summary workflow; editable suggestion for CT/TA/SENCO before saving as final do_notes), review_notes, outcomes, review_due_date (date — pg_cron transitions status to pending_review 14 days before this date), status (enum: draft │ active │ pending_review │ under_review │ closed), created_by, version, version_at. EHCP referral is triggered by SENCO at any cycle when the student's needs exceed what SEN Support can provide. This sets plan_status = ehcp_referral on the student record and triggers n8n Workflow 2. APDR continues after EHCP referral (sen_status = 'E' on students). There is no maximum cycle count. |
 | reviews | id, student_id, school_id, lesson_id (FK lessons, nullable — reviews are for lessons), apdr_plan_id (FK apdr_plans, nullable — associates review with the active APDR cycle), review_date, notes, created_by. |
 | evidence_summaries | id, student_id, school_id, summary_type (enum: apdr │ ehc_style), content_text (TEXT — AI-generated evidence summary), generated_at, reviewed_by, reviewed_at. Generation reads from apdr_plans (covers both APDR summary and EHCP-style bundle). |
 | send_categories | id, name (Communication & Interaction │ Sensory & Physical │ Cognition & Learning │ Social, Emotional & Mental Health │ Other), created_at. Reference table of the 5 DfE SEND broad areas of need (SEND CoP 2015). Seeded at deployment; never edited by users. |
@@ -174,7 +176,8 @@ Student PII is held in a dedicated vault entity, completely separate from all op
 | reference_send_prompt_context | id, condition_code (FK send_conditions.code), severity (mild │ moderate │ severe │ profound), barriers TEXT[], sensory_requirements TEXT[], scaffolding_strategies JSONB ([{strategy, modality}]), created_at. One row per (condition_code, severity) combination — 29 valid rows covering all clinically meaningful combinations. Conditions with implied severity carry a single row (MLD = moderate, SLD = severe, PMLD = profound). OTH and NSA excluded — no condition-specific guidance possible. Queried by the Thin API Layer for each entry in students.diagnoses[] to assemble per-condition prompt context blocks before lesson generation. barriers and sensory_requirements are TEXT arrays; scaffolding_strategies is JSONB with optional modality filter (text │ text_image │ audio │ null = all). See Section 11.3.1. |
 | doc_chunks | id, source_name, section, content, embedding (vector 1536 — OpenAI text-embedding-3-small), created_at. SEND guidance corpus and pinned 5-part lesson skeleton document. |
 | audit_log | id, event_type, actor_user_id, school_id, student_id (null), object_type, object_id, diff_json, event_at. Append-only. Written only by audit_writer DB user (INSERT only). No UPDATE or DELETE permitted. |
-| pupil_imports | id, school_id, import_type (csv │ json), status, error_log, imported_by, imported_at. |
+| pupil_imports | id, school_id, import_type (csv │ json), status, error_log, imported_by, imported_at. Tracks each import batch at job level. |
+| student_import_staging | id, import_batch_id (FK pupil_imports), school_id, raw_row (JSONB — original CSV row), parsed (JSONB — normalised typed fields), upn, surname, forename, dob, year_group, sen_provision (E │ K │ N), sen_type_primary, match_type (new │ update_candidate │ merge_candidate │ duplicate), matched_student_id (UUID nullable), diff (JSONB — what changed, when update_candidate), status (pending_review │ accepted │ rejected │ committed), validation_errors (JSONB), created_at, reviewed_by (FK users nullable), reviewed_at. Staging layer for all MIS CSV imports. SENCO reviews via student-card UI — never sees raw table. RLS: importing school's SENCO and Admin roles only. Rows are deleted or archived after commit. |
 
 Note: passport_generation_log is out of scope for MVP. At scale, generation history multiplied across schools × classes × students × versions creates significant storage requirements. See Reminder R18 for post-MVP implementation guidance.
 
@@ -236,7 +239,9 @@ RAG parameters (embedding model, chunk size, overlap, top-k) to be iteratively b
 | Admin: user onboarding (create users, assign roles) | Admin |
 | Student list (filtered by role/assignment automatically) | All staff roles |
 | Student profile screen (name + PII visible for authorised roles) | SENCO, Class Teacher, TA, Support Staff |
-| Student onboarding (SENCO-initiated: manual or CSV/JSON import) | SENCO |
+| Student onboarding — 5-field manual entry (Admin or SENCO-initiated) | Admin, SENCO |
+| Student import — MIS CSV upload, staging review, commit (Path C) | Admin, SENCO |
+| Bulk staff account creation — staff CSV upload, pre-assign classes, create accounts | Admin, SENCO |
 | SEND Passport viewer (current active version) | All staff |
 | Passport generation screen (Accept + Generate Passport buttons) | SENCO |
 | Passport review screen (Confirm Review + review notes) | Class Teacher |
@@ -272,23 +277,67 @@ APDR evidence to log trigger: active APDR cycle where no do_notes update has bee
 
 # 7. Student Onboarding and Profile Workflow
 
-## 7.1 Onboarding Options
+## 7.1 Onboarding Options — Path C (Minimal)
 
-SENCO initiates all student profile creation. Two paths:
+Admin or SENCO initiates all student profile creation. The system follows the Path C minimal principle: no blank screens, no mandatory forms, no feature gating on data completeness. The student is fully usable immediately after creation with just five fields.
 
-| | Manual entry | CSV / JSON import |
+**Minimum fields to create a student:**
+
+| Field | Maps to | Notes |
 | --- | --- | --- |
-| How | SENCO enters basic details field by field on the student onboarding screen. | SENCO uploads a file. System validates, previews parsed records, SENCO confirms. Skeleton records created. |
-| CSV columns | N/A | student_reference (auto), year_group, key_stage, class_name, send_categories[], plan_cycle_number, next_review_date. |
-| Real name | Entered on Profile screen after record is created. | Entered on Profile screen after import. |
-| PII in file | Never — CSV contains only operational fields. | Never. |
-| Result | Skeleton student record (plan_status: draft). | One skeleton record per valid CSV row. |
+| Forename + Surname | student_records.full_name | PII vault — never reaches LLM |
+| Date of birth | student_records.date_of_birth | PII vault |
+| Year group | students.year_group | Dropdown; key_stage derived automatically |
+| SEN status | students.sen_status | Three radio buttons: E (EHCP Plan) / K (SEN Support) / N (No SEND) |
+| Source student ID (UPN) | student_records.source_student_id | Optional at creation; used for MIS import deduplication |
 
-## 7.2 Profile Build and Acceptance Workflow
+student_reference is auto-generated. Empty students_send_baseline and students_send_lesson shell rows are created automatically at the same time. The student appears in class lists, can be tagged in lesson plans, and can begin observations immediately.
 
-- SENCO initiates profile (plan_status: draft).
+**Two creation paths:**
 
-- SENCO, Class Teacher, and TA collaborate to complete all profile sections including Group A content fields. Every field save is audit-logged.
+| | Manual entry | MIS CSV import |
+| --- | --- | --- |
+| Who | Admin or SENCO | Admin or SENCO |
+| How | 5-field screen. One save. Done. | Upload CSV → auto-header match → staging review → one commit |
+| MIS fields used | N/A | Forename, surname, DOB, year group, SEN provision (E/K/N), UPN, class/form group |
+| PII in file | Manual entry on screen | Name + DOB in file — processed in memory, never stored to disk after import |
+| Result | Skeleton student + empty profile shells | One skeleton per committed row; empty profile shells created |
+
+**MIS CSV import flow (simplified — no field-mapping wizard):**
+
+1. Admin or SENCO uploads CSV. System auto-matches headers against known MIS formats (SIMS, Arbor, Bromcom).
+2. Rows parsed into student_import_staging. Validation: UPN format, DOB range, SEN code, year group range. Invalid rows flagged — never block the whole batch.
+3. Deduplication: primary by UPN (source_student_id); secondary by surname + DOB; never name alone. Re-import updates year group and SEN status only — never overwrites profile data. Diff shown to SENCO.
+4. SENCO sees student cards (not a spreadsheet). Bulk-accept clean rows; review flagged rows individually. One Commit button.
+5. Success screen: "Imported X pupils. Y on SEN Support, Z have an EHCP." — direct link to SEN register.
+
+**Staff account creation (Path D — no email magic links):**
+
+Admin uploads a staff list CSV (name, email, role, classes taught). System creates Supabase Auth accounts via Admin API with temporary passwords. Class and pupil associations are pre-applied before any staff member logs in. SENCO distributes credentials through existing school channels (email, staff meeting). Staff set a permanent password on first login. TA deployment CSV (optional) links TAs to assigned pupils. See Reminder R30 for school-code self-registration route for mid-year staff additions.
+
+## 7.2 Progressive Profile Completion
+
+After the skeleton is created, Group A content (students_send_baseline and students_send_lesson) fills progressively through contextual one-question prompts. No staff member is ever asked to complete a form as a prerequisite.
+
+| Section | Table | Who fills it | When prompted |
+| --- | --- | --- | --- |
+| Medication | students_send_baseline | SENCO | Immediately after creation — flagged on SENCO dashboard only if blank |
+| Communication | students_send_baseline | SENCO / CT | When first lesson is generated for this student |
+| Behaviour / Safety | students_send_baseline | SENCO / CT | When first APDR cycle is opened |
+| Routines | students_send_baseline | CT | When CT first accesses the student's profile screen |
+| Personal / identity | students_send_lesson | CT / TA | When first lesson plan is generated |
+| Sensory | students_send_lesson | CT / TA | After first observation is logged |
+| Learning / scaffolding | students_send_lesson | CT / TA | Embedded in lesson plan generation |
+
+Prompt design: chip selectors for array fields (pre-curated lists, with free-text "other"); Yes/No/Sometimes buttons for binary/ternary fields; free text only where unavoidable. Each prompt shows the child-facing benefit inline. The system never blocks an action pending profile data.
+
+Profile completeness indicator: visible to SENCO only, framed as opportunity not deficit. CT and TA never see a "profile incomplete" warning. Medication is the only field that generates a visible indicator, on the SENCO dashboard only.
+
+## 7.3 Profile Build and Acceptance Workflow
+
+- SENCO or Admin creates student profile (plan_status: draft).
+
+- SENCO, Class Teacher, and TA collaborate to complete profile sections. Progressive prompts surface the right question to the right person in context. Every field save is audit-logged.
 
 - Class Teacher completes their classroom observations and clicks "Send for Review" (plan_status: pending_review). SENCO dashboard shows new pending review.
 
@@ -311,7 +360,7 @@ Accept and Generate Passport are two distinct, independent actions. This prevent
 | Button | Enabled When | Action |
 | --- | --- | --- |
 | Accept (profile) | Profile is in pending_review AND has been edited since last passport generation (or no passport generated yet). | Sets plan_status = accepted. Disables Accept button until next profile edit. |
-| Generate Passport | plan_status = accepted. | Triggers AI-assisted passport generation. On success: new versioned passport record (status: generated); all 34 Group A content fields + send_categories[] + diagnoses[] + pending_assessments[] snapshotted from students table. Class Teacher review and SENCO final acceptance required before status reaches active (see Section 8.5). On failure: error envelope shown; button remains available for retry. |
+| Generate Passport | plan_status = accepted. | Triggers AI-assisted passport generation. On success: new versioned passport record (status: generated); all Group A content fields (from students_send_baseline and students_send_lesson) + send_categories[] + diagnoses[] + pending_assessments[] snapshotted at generation time. Class Teacher review and SENCO final acceptance required before status reaches active (see Section 8.5). On failure: error envelope shown; button remains available for retry. |
 
 ## 8.2 Generation Success Path
 
@@ -321,7 +370,7 @@ Accept and Generate Passport are two distinct, independent actions. This prevent
 
 - Content moderation check (OpenAI Moderation API).
 
-- Passport saved: status = generated, version incremented, version_at timestamped. All Group A content fields, send_categories[], diagnoses[], pending_assessments[], and medication snapshotted from students at this moment. Previous version is NOT yet archived — archived only when SENCO accepts the new passport.
+- Passport saved: status = generated, version incremented, version_at timestamped. All Group A content fields (from students_send_baseline and students_send_lesson), send_categories[], diagnoses[], pending_assessments[], and medication snapshotted at this moment. Previous version is NOT yet archived — archived only when SENCO accepts the new passport.
 
 - Passport visible to SENCO and assigned Class Teacher. Class Teacher dashboard shows "Passport pending my review" tile. SENCO dashboard shows "Passport generated — awaiting CT review" tile.
 
@@ -434,7 +483,7 @@ Hosting: n8n Cloud (managed). No self-hosted VM required. n8n Cloud manages infr
 | 3. New User Welcome Email | Admin creates a user account. | Sends login link and initial credentials to new user outside the app. |
 | 4. Passport Distribution to Cover Staff | SENCO marks passport ready for distribution. | Emails print-ready passport PDF to cover/supply teacher who may not have app access. |
 | 5. Specialist Advice Sync | New specialist advice summary added. | Pushes to school shared drive or LMS if configured. |
-| 6. APDR Cycle Review Summary | SENCO / Class Teacher / TA clicks "Generate Draft" button (apdr_plans.status = pending_review). | Reads reviews.notes for all lessons linked to current APDR cycle (via apdr_plan_id FK) + apdr_plans.plan_notes. GPT-5 mini drafts a structured narrative comparing planned vs observed. Writes to apdr_plans.do_notes_draft. Scoped to send_plan_level = sen_support. CT, TA, and SENCO edit the draft before saving as final do_notes. |
+| 6. APDR Cycle Review Summary | SENCO / Class Teacher / TA clicks "Generate Draft" button (apdr_plans.status = pending_review). | Reads reviews.notes for all lessons linked to current APDR cycle (via apdr_plan_id FK) + apdr_plans.plan_notes. GPT-5 mini drafts a structured narrative comparing planned vs observed. Writes to apdr_plans.do_notes_draft. Scoped to sen_status = 'K' (SEN Support). CT, TA, and SENCO edit the draft before saving as final do_notes. |
 
 APDR status transition to pending_review is handled by Supabase pg_cron (nightly, database-level). n8n is not responsible for time-based state changes.
 
@@ -684,7 +733,7 @@ Week 2 dedicated to test execution, bug fixing, and UAT with at least one teache
 
 # 16. APDR Plan (Assess, Plan, Do, Review)
 
-The APDR cycle is the statutory SEN support process in England. APDR cycles are unlimited — there is no maximum cycle count. An EHCP referral can be triggered by the SENCO at any cycle when the student’s needs exceed what SEN Support can provide. After an EHCP referral, APDR continues with send_plan_level = ehcp.
+The APDR cycle is the statutory SEN support process in England. APDR cycles are unlimited — there is no maximum cycle count. An EHCP referral can be triggered by the SENCO at any cycle when the student’s needs exceed what SEN Support can provide. After an EHCP referral, APDR continues with sen_status = ‘E’.
 
 | Stage | Meaning | Application Support |
 | --- | --- | --- |
@@ -703,9 +752,9 @@ APDR plan status lifecycle: draft → active → pending_review → under_review
 | under_review | SENCO opens the review screen to complete the review. |
 | closed | SENCO records review_notes + outcomes. Next cycle opens (cycles 1+) or EHCP referral triggered. |
 
-"Generate Draft" button (status = pending_review): triggers n8n Workflow 6. Reads reviews.notes for all lessons linked to the current APDR cycle via apdr_plan_id FK and compares against plan_notes. GPT-5 mini generates a structured draft narrative. Output stored in do_notes_draft and surfaced as an editable suggestion. Available to SENCO, Class Teacher, and TA. Scoped to send_plan_level = sen_support.
+"Generate Draft" button (status = pending_review): triggers n8n Workflow 6. Reads reviews.notes for all lessons linked to the current APDR cycle via apdr_plan_id FK and compares against plan_notes. GPT-5 mini generates a structured draft narrative. Output stored in do_notes_draft and surfaced as an editable suggestion. Available to SENCO, Class Teacher, and TA. Scoped to sen_status = 'K' (SEN Support).
 
-EHCP referral: SENCO triggers referral at any cycle when needs exceed SEN Support threshold. Sets plan_status = ehcp_referral on student record and triggers n8n Workflow 2 (EHCP Referral Bundle). APDR continues after referral (send_plan_level = ehcp). Evidence bundle reads: all apdr_plans cycles + all passport versions + differentiated_lessons + reviews + support_cards.
+EHCP referral: SENCO triggers referral at any cycle when needs exceed SEN Support threshold. Sets plan_status = ehcp_referral on student record and triggers n8n Workflow 2 (EHCP Referral Bundle). APDR continues after referral (sen_status = 'E'). Evidence bundle reads: all apdr_plans cycles + all passport versions + differentiated_lessons + reviews + support_cards.
 
 EHCP review tracking: students.ehcp_review_status (not_applicable | pending | in_progress | completed | overdue) and students.ehcp_review_date capture the EHCP annual review status. Content updates to the EHCP document itself are out of scope for MVP — see Reminder R17.
 
@@ -721,34 +770,50 @@ EHCP annual review cadence under Children and Families Act 2014 and SEND CoP 201
 
 # 17. Pupil Data Import
 
-Supports CSV and JSON bulk import to reduce manual SENCO data entry during school onboarding.
+The system follows the Path C minimal principle for MIS CSV import. No blank screens, no mandatory wizards, no feature gating. A student is fully operational immediately after import with five fields. Uploading is restricted to Admin and SENCO roles only. Paths A (LMS/SIS direct integration) and B (document extraction pipeline) are out of scope.
 
 ## 17.1 CSV Column Specification
 
-| Column | Example | Notes |
-| --- | --- | --- |
-| year_group | Year 3 | Matched to year group enum. |
-| key_stage | KS2 | |
-| class_name | 3B | Matched to classes.name for this school. |
-| send_categories | ASC,SEMH | Comma-separated list of SEND categories. Matched to send_categories[] JSONB array. |
-| plan_cycle_number | 3 | Current APDR cycle. No maximum. |
-| next_review_date | 2026-06-30 | ISO 8601 date. |
+Simplified header auto-match: the import engine normalises header case and strips whitespace so that common MIS export headers (e.g. "Surname", "SURNAME", "Last Name") map automatically to canonical columns. Schools do not need to reformat their export.
 
-student_reference is auto-generated by the system. Real student name is entered on the Profile screen after import. No PII in the import file.
+**Required columns:**
+
+| Column | Accepted Header Variants | Example | Notes |
+| --- | --- | --- | --- |
+| forename | forename, first name, firstname, given name | Emma | PII — stored in student_records (vault) only |
+| surname | surname, last name, lastname, family name | Chen | PII — stored in student_records (vault) only |
+| date_of_birth | date of birth, dob, birth date | 2016-09-04 | ISO 8601. PII — vault only |
+| year_group | year group, year, yeargroup | Year 3 | Matched to year group enum; key_stage derived automatically |
+| sen_status | sen status, sen provision, sen | K | E = EHCP Plan · K = SEN Support · N = No SEND |
+
+**Optional columns:**
+
+| Column | Accepted Header Variants | Example | Notes |
+| --- | --- | --- | --- |
+| source_student_id | upn, source id, student id, mis id | A123456789012 | Up to 20 chars. Used for deduplication on re-import. Stored in student_records |
+| class_name | class, class name, form | 3B | Matched to classes.name for this school; unmatched values logged as warnings |
+| send_categories | send categories, send type | ASC,SEMH | Comma-separated; matched to send_categories[] JSONB array |
+| next_review_date | next review, review date | 2026-06-30 | ISO 8601 |
+
+All other columns in the uploaded file are ignored without error.
 
 ## 17.2 Import Process
 
-- SENCO uploads file via pupil data import screen.
+1. Admin or SENCO uploads CSV via the Student Import screen.
 
-- Edge function validates: schema, required fields, duplicate detection (by class + year_group + send_categories combination or provided external_id).
+2. Edge function parses and validates: required columns present, sen_status values valid (E/K/N), date formats parseable. Rows with missing required fields are flagged as validation errors — they appear in the staging review but are not committed.
 
-- Preview shown: parsed records with validation errors highlighted.
+3. Deduplication check: if source_student_id (UPN) is present and matches an existing student_records.source_student_id for this school, the row is marked match_type = update_candidate or merge_candidate. If no UPN, deduplication falls back to forename + surname + date_of_birth combination.
 
-- SENCO confirms → skeleton student records created. pupil_imports job logged with status and error_log.
+4. All rows written to student_import_staging with status = pending_review. A pupil_imports job record is created (status = pending, row counts, validation_error_count).
 
-- Imported records flagged: SEND categories assigned; SENCO must complete full profile before lesson generation is available.
+5. SENCO reviews staging records via the student-card UI: each card shows parsed data, match type, and any validation warnings. SENCO accepts, rejects, or merges each record individually or in bulk.
 
-PII note: uploaded files processed in memory. Raw file discarded after processing. Never stored on disk.
+6. On commit: accepted rows create (or update) student_records and students records. APDR shell auto-created for E and K students. pupil_imports status updated to completed.
+
+7. Committed student records are immediately usable. Profile completion (Group A fields) proceeds progressively — no blocking gate.
+
+PII note: uploaded files are processed in memory. Raw file is discarded after staging rows are written. PII fields (forename, surname, date_of_birth, source_student_id) are stored in student_records (vault) only and never written to the students operational table or exposed to the LLM.
 
 # 18. Deployment and Hosting
 
@@ -768,7 +833,7 @@ Team size: 1 engineer. Duration: 2 weeks. Claude Code generates test suites and 
 
 | Week | Focus | Deliverables (priority order) |
 | --- | --- | --- |
-| 1 | Build and fine-tune | 1. Login (Supabase Auth, JWT, role/school context). 2. Admin: user creation screen. 3. Admin: School Onboarding Screen (create school + classes). 4. Admin: User Onboarding Screen (assign roles per school). 5. SENCO: Student Profile creation (manual entry + accept flow + PII split + Group A content fields). 6. SENCO: Passport generation (Accept + Generate Passport buttons + snapshot logic). 7. Lesson generation with Thin API Layer (PII anonymisation + lesson_content + RAG with skeleton + GPT-5 + moderation). 8. Role-based dashboards (SENCO + Class Teacher minimum). 9. APDR plan screen (including do_notes_draft + Generate Draft button + pending_review status). 10. Error handling envelope. 11. CSV / JSON import (if time permits — last priority). |
+| 1 | Build and fine-tune | 1. Login (Supabase Auth, JWT, role/school context). 2. Admin: user creation screen + bulk staff CSV upload (Path D — Supabase Auth Admin API batch creation; credential distribution via school channels; no magic links). 3. Admin: School Onboarding Screen (create school + classes). 4. Admin: User Onboarding Screen (assign roles per school). 5. SENCO: Student creation — 5-field minimal entry form (forename, surname, DOB, year group, sen_status; UPN optional; APDR shell auto-created for E and K students on accept). 6. SENCO: MIS CSV import (Path C) — simplified header auto-match, staging table review via student-card UI, commit; Admin/SENCO only. 7. SENCO: Passport generation (Accept + Generate Passport buttons + snapshot logic from students_send_baseline + students_send_lesson). 8. Lesson generation with Thin API Layer (PII anonymisation + lesson_content + RAG with skeleton + GPT-5 + moderation). 9. Role-based dashboards (SENCO + Class Teacher minimum). 10. APDR plan screen (including do_notes_draft + Generate Draft button + pending_review status). 11. Error handling envelope. |
 | 2 | Test and validate | Class Teacher passport review screen + parent/carer sign-off form. Unit, integration, and E2E test suite (GitHub Actions CI/CD pipeline). WCAG 2.1 AA automated scan (axe-core). Teacher-persona UAT (at least one session). Bug fixes. Content moderation integration (OpenAI Moderation API). Source attribution UI (expandable citations). Evidence dashboard and export. TA / trusted-adult quick-view card. n8n workflows (Welcome Email, Passport Distribution, APDR Cycle Review Summary). |
 
 Explicitly deferred post-MVP: full image generation, audio file production, parent portal, multi-country framework, n8n resilience/HA, backup/DR runbook, SLA definition, per-school LLM quotas, passport_generation_log.
@@ -828,15 +893,35 @@ Explicitly deferred post-MVP: full image generation, audio file production, pare
 | R16 | n8n Cloud resilience and HA configuration | Before Preview Release |
 | R17 | EHCP annual review in-app workflow — confirm scope and requirements (currently out of scope; captured via ehcp_review_status and ehcp_review_date fields only) | Post-MVP / TBC with user |
 | R18 | passport_generation_log implementation — requires storage partitioning and archiving strategy before implementation. At scale: schools × classes × students × versions creates significant storage growth. | Post-MVP |
+| R19 | Path D gap — no automated notification on bulk account creation: Admin must distribute credentials (username + password set link) through school channels (email, staff noticeboard). Design a notification step before Preview Release. | Before Preview Release |
+| R20 | Path D gap — no passwordless first login: staff receive a password-set link from Admin, not a magic link. Consider Supabase Auth one-time password (OTP) as a future improvement. | Post-MVP |
+| R21 | Path D gap — TA class pre-assignment: TA accounts must have class_id set at upload time; a TA with no class assignment has no dashboard data. Add validation and warning to the bulk upload flow. | Week 1 / Before Preview Release |
+| R22 | Path D gap — phased rollout: each new cohort of staff requires a new manual batch upload. No automated mechanism. Design a self-service top-up flow before Preview Release. | Before Preview Release |
+| R23 | Path D gap — mid-year new staff friction: school-code self-registration flow (staff enter school code + email to request an account; Admin approves) needed to handle joiners outside bulk onboarding windows. | Post-MVP |
+| R24 | Path D gap — cover teacher access: no self-service mechanism for temporary access. Admin must create a short-duration account manually. Design a cover-access workflow. | Post-MVP |
+| R25 | Path D gap — audit trail for bulk account creation: log import_batch_id, created_by, and timestamp for every account created via Admin API batch. Confirm this is captured in pupil_imports equivalent for staff. | Before Preview Release |
+| R26 | Path A — LMS/SIS direct integration (e.g. Arbor, SIMS, Bromcom API): out of scope for MVP. Revisit when school base grows and MIS partnership discussions are viable. | Post-MVP |
+| R27 | Path B — document extraction pipeline (AI parsing of EHCP PDFs, statement letters): out of scope for MVP. Revisit post-MVP when PII handling for uploaded documents is fully scoped. | Post-MVP |
+| R28 | Progressive profile completion — per-section prompts: right-person / right-moment nudges (e.g. SENCO after import: "Add communication tools for Emma?") are Tier 2 features. Design and implement as a follow-on after Week 1 baseline. | Post-Week 1 |
+| R29 | Progressive profile completion — medication mandatory indicator: SENCO dashboard must flag students where medication field is blank (critical safety field). Confirm this tile is in the Week 1 SENCO dashboard build. | Week 1 |
+| R30 | Tier 2 — classroom intelligence layer: observation capture during lessons, lesson-embedded micro-prompts for CT and TA (e.g. "How did this strategy work today?"), automatic evidence tagging from observation notes. Deferred post-MVP. | Post-MVP |
+| R31 | Tier 3 — family and multi-agency data bridge: parent portal, family update flows (home strategy reinforcement, check-ins), multi-agency inputs (OT, SALT, EP reports). Deferred post-MVP. | Post-MVP |
+| R32 | School-code self-registration for mid-year staff: when a staff member joins mid-year, they should be able to enter a school-specific code and their work email to trigger an Admin approval flow, avoiding the need for a manual batch upload outside the usual onboarding window. | Post-MVP |
 
-All design clarifications are closed. No open clarifications remain in v6.
+All design clarifications are closed. No open clarifications remain in v9.
 
 # 23. Conclusion
 
 This solution uses Next.js as the frontend, Supabase as the core data and auth layer, a Thin API Layer for PII anonymisation and AI routing, n8n for six event-driven async workflows, OpenAI GPT-5 for lesson adaptation and passport drafting, and RAG grounded in SEND and curriculum guidance including a pinned 5-part lesson skeleton.
 
-Key architectural decisions: a dedicated PII vault (student_records) ensures student name and sensitive data never reach the LLM; all 34 Group A student profile content fields live on the students table (live editable) and are snapshotted to passports at generation time; diagnoses[] and send_categories[] are structured JSONB arrays supporting multiple clinical conditions and SEND categories per student; the decoupled Accept + Generate Passport workflow prevents generation failures from blocking the process; the post-generation passport review workflow (Class Teacher confirmation, parent/carer sign-off, SENCO final acceptance) provides a complete in-app evidence trail; APDR cycles are unlimited with EHCP referral at any cycle and APDR continuing post-referral; Supabase pg_cron handles APDR pending_review status transitions; n8n Workflow 6 (APDR Cycle Review Summary) provides AI-assisted do_notes drafting for SEN Support students; and seven role-specific dashboards with real-time tiles replace all cron-based reminders.
+Key architectural decisions: a dedicated PII vault (student_records) ensures student name and sensitive data never reach the LLM; Group A student profile content fields are split across two 1-to-1 satellite tables — students_send_baseline (Communication, Medication, Behaviour/Safety, Routines) and students_send_lesson (Personal, Sensory, Learning) — live editable on the profile screen and snapshotted to passports at generation time; sen_status (E = EHCP Plan, K = SEN Support, N = No SEND) replaces the former send_plan_level enum; diagnoses[] and send_categories[] are structured JSONB arrays supporting multiple clinical conditions and SEND categories per student; the decoupled Accept + Generate Passport workflow prevents generation failures from blocking the process; the post-generation passport review workflow (Class Teacher confirmation, parent/carer sign-off, SENCO final acceptance) provides a complete in-app evidence trail; APDR cycles are unlimited with EHCP referral at any cycle and APDR continuing post-referral; Supabase pg_cron handles APDR pending_review status transitions; n8n Workflow 6 (APDR Cycle Review Summary) provides AI-assisted do_notes drafting for SEN Support students (sen_status = 'K'); and seven role-specific dashboards with real-time tiles replace all cron-based reminders.
+
+Data entry follows the Path C minimal principle: Admin or SENCO creates students with five fields (forename, surname, DOB, year group, sen_status) either manually or via simplified MIS CSV import with header auto-match, staging table review, and UPN-based deduplication — no feature gating, no mandatory forms. Staff account creation uses Path D (Supabase Auth Admin API bulk CSV; no magic links; credential distribution through school channels). Profile depth grows progressively — one prompt per interaction, right person, right moment — so Class Teachers and TAs are never burdened with forms. Medication is the only field with a mandatory safety indicator on the SENCO dashboard.
 
 v6 additions over v5: structured diagnoses[] JSONB with per-condition severity/status; send_categories[] array replacing single send_category; 34 Group A content fields moved to students table with passport snapshot; pending_assessments[] structured JSONB; lesson_content TEXT field; resources table replaced with lesson_resources and differentiated_lesson_resources; support_cards and evidence_summaries use content_text TEXT; APDR unlimited cycles with early EHCP referral; APDR pending_review status via pg_cron; do_notes_draft field; n8n Workflow 6 (APDR Cycle Review Summary); 5-part lesson skeleton pinned RAG document; EHCP review tracking fields; passport_generation_log deferred to post-MVP.
 
 v7 additions over v6: statutory SEND reference tables (send_categories, send_conditions) seeded with all 13 N00166 codes across 5 DfE broad areas of need; student_send_conditions normalised join table linking students to specific condition codes; diagnoses[].severity extended to include profound (previously mild │ moderate │ severe only); three separate reference tables (reference_send_barriers, reference_send_sensory_requirements, reference_send_scaffolding_strategies) consolidated into a single reference_send_prompt_context table keyed by (condition_code, severity) — 29 valid rows covering all clinically meaningful combinations; barriers and sensory_requirements stored as TEXT arrays; scaffolding_strategies stored as JSONB with modality filter; doc_chunks schema aligned to migration (source_name, section, embedding vector 1536); Section 11.3.1 added documenting SEND condition prompt context injection design.
+
+v8 additions over v7: source_student_id VARCHAR(20) added to student_records (nullable — external MIS identifier for import matching); send_plan_level enum (sen_support │ ehcp) replaced by sen_status enum (E = EHCP Plan │ K = SEN Support │ N = No SEND, default N); all Group A content fields removed from students table and split across two new 1-to-1 satellite tables — students_send_baseline (Communication, Medication, Behaviour/Safety, Routines) and students_send_lesson (Personal/identity, Sensory, Learning/output scaffolding) — both live-editable on profile screen and snapshotted to passports at generation time; core table count increases from 18 to 20.
+
+v9 additions over v8: data entry strategy incorporated throughout — Path C minimal MIS CSV import (5-field minimum, simplified header auto-match, student_import_staging review flow, UPN-based deduplication, Admin/SENCO only); student_import_staging table added to Section 5.2 (core table count 20 → 21); Section 7 fully rewritten (7.1 Path C minimal onboarding, 7.2 Path D staff account creation via Supabase Auth Admin API with 8 documented gaps, 7.3 progressive profile completion model, 7.4 profile build and acceptance); Section 6.2 updated with 3 new key screens (5-field manual entry, MIS CSV import, bulk staff account creation); Section 17 fully rewritten (17.1 CSV column specification with required and optional columns and header variants, 17.2 import process with staging review and deduplication steps); Section 19 Week 1 roadmap updated (bulk staff CSV upload promoted to priority 2, Path C MIS import added as priority 6, APDR shell auto-creation on student accept noted); Section 22 extended with R19–R32 (Path D gaps, Path A/B out-of-scope reminders, progressive profile completion, Tier 2/3 deferred features); Section 23 updated to summarise Path C, Path D, and progressive profile completion decisions; all stale send_plan_level = ehcp references replaced with sen_status = 'E'.
